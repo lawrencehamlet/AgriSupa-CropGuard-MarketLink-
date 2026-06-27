@@ -1,55 +1,144 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { Icon } from "@/components/icon";
+import { Skeleton } from "@/components/skeleton";
+import { api } from "@/lib/api";
+import type { Listing, ListingStatus } from "@/lib/api";
 
-type Offer = {
-  id: string;
-  title: string;
-  region: string;
-  img: string;
-  alt: string;
-  status: string;
-  statusClass: string;
-  action: { icon: string; label: string };
-};
+type UiListing = Listing & { pending?: boolean };
 
-const OFFERS: Offer[] = [
-  {
-    id: "cassava",
-    title: "500kg Cassava",
-    region: "Eastern Region",
-    img: "https://lh3.googleusercontent.com/aida-public/AB6AXuCNr5kl_vaaGuBItmws2GmiXmPUfKA8Knx6xd9dNl1kUfCGcuMGRwhmN6JN4pL87bDKmreYqsL_X7_l_YbH60d-1TE_cE_nYSi3adSagM3YhQbe9vbZenpkJtrRbp-rEBo9Atwo9xYL2M5gRrQJcbBgIbdVcrSyZh-fWh7OLoDq1u9MKmKC-ErjFGhImYzHU8Rzf8Z1cvANVclugXkl_PNMSZ6Jt52xbdHrQmHS-y4jePY_wEVVQkzbzbYQtoot4RVhkYQzG0MN7xRQ",
-    alt: "Freshly harvested cassava roots",
-    status: "Matching Buyers",
-    statusClass: "bg-primary/15 text-primary border-primary/20",
+const STATUS_DISPLAY: Record<
+  ListingStatus,
+  { label: string; className: string; action: { icon: string; label: string } }
+> = {
+  matching_buyers: {
+    label: "Matching Buyers",
+    className: "bg-primary/15 text-primary border-primary/20",
     action: { icon: "visibility", label: "View Matches" },
   },
-  {
-    id: "cocoa",
-    title: "1.2 Tons Cocoa",
-    region: "Ashanti Region",
-    img: "https://lh3.googleusercontent.com/aida-public/AB6AXuBeM6tX2ysmIsL_QdinxPvuku_1iieDCx5RD_aFCCnJff5TSsN2nZdfvrvMdIvsojkbsmarZBuHcNacJL8_h-f5_Ck_eSf6oKUAsoLxkLqMigam_I0PP1gjzQfP_Z5rCdpx_wAmxD9vnvXOihvsizGnc7kMUyK6DxKbrSalVJMnaYzMaUlf2NQEK7A47yVJo-Wo09dDG5Qxw4VrmK0p6CZxP108zfCjyiqfOQURcKJYf2uvfcVq9SXZUTAAe62r1PWn-aYv2WqqQXv3",
-    alt: "Pile of organic cocoa beans",
-    status: "Offer Negotiated",
-    statusClass: "bg-tertiary/15 text-tertiary border-tertiary/20",
+  offer_negotiated: {
+    label: "Offer Negotiated",
+    className: "bg-tertiary/15 text-tertiary border-tertiary/20",
     action: { icon: "payments", label: "Review Terms" },
   },
-  {
-    id: "maize",
-    title: "800kg Maize",
-    region: "Volta Region",
-    img: "https://lh3.googleusercontent.com/aida-public/AB6AXuBu_orLrXfEDup_ijLxdun54YYXFiLGKY7i1cQCgMYBV2ZQscHQY2vN68LNmUKuUVxGvLI5UBBXAfhhCBqiaBdnhXfdBWoaBLS9OIdpPUM3Lk5bA7qYF0N1lXsn8eD7Fr4wf6Ae975EckewQMCeApxzAfLvQoGwtyFPEsJSBDB-Np9gxG1UzAganmDeeBEHlFVWyHxH1so0wfTeNETbQyC2i3JkWCShafBGihdMtFztALUFjt2VfyKIXkycs6yp5u2fGHciuuddR6CE",
-    alt: "Bright yellow maize kernels",
-    status: "Awaiting Offers",
-    statusClass:
+  awaiting_offers: {
+    label: "Awaiting Offers",
+    className:
       "bg-on-surface-variant/15 text-on-surface-variant border-on-surface-variant/20",
     action: { icon: "rocket", label: "Boost Listing" },
   },
-];
+  sold: {
+    label: "Sold",
+    className: "bg-primary/15 text-primary border-primary/20",
+    action: { icon: "check_circle", label: "View Receipt" },
+  },
+  expired: {
+    label: "Expired",
+    className:
+      "bg-on-surface-variant/15 text-on-surface-variant border-on-surface-variant/20",
+    action: { icon: "refresh", label: "Relist" },
+  },
+};
 
-const REGIONS = ["Eastern", "Volta", "Ashanti", "Greater Accra", "Northern"];
+function formatQty(kg: number) {
+  return kg >= 1000 ? `${(kg / 1000).toFixed(kg % 1000 === 0 ? 0 : 1)} Tons` : `${kg}kg`;
+}
+
+function formatRegion(region: string) {
+  return /region|accra/i.test(region) ? region : `${region} Region`;
+}
 
 export default function ListingsPage() {
+  const [offers, setOffers] = useState<UiListing[]>([]);
+  const [regions, setRegions] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [crop, setCrop] = useState("");
+  const [variety, setVariety] = useState("");
+  const [quantity, setQuantity] = useState("");
+  const [region, setRegion] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const [listings, regionList] = await Promise.all([
+          api.listings.listListings(),
+          api.listings.listRegions(),
+        ]);
+        if (!active) return;
+        setOffers(listings);
+        setRegions(regionList);
+        setRegion((r) => r || regionList[0] || "");
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!crop.trim() || !quantity) return;
+
+    const tempId = `temp_${Date.now()}`;
+    const optimistic: UiListing = {
+      id: tempId,
+      crop: crop.trim(),
+      variety: variety.trim() || undefined,
+      quantityKg: Number(quantity),
+      region: region || regions[0] || "Eastern",
+      status: "awaiting_offers",
+      createdAt: new Date().toISOString(),
+      pending: true,
+    };
+
+    // Optimistically show the new listing instantly.
+    setOffers((prev) => [optimistic, ...prev]);
+    setSubmitting(true);
+    setError(null);
+    const snapshot = { crop, variety, quantity };
+    setCrop("");
+    setVariety("");
+    setQuantity("");
+
+    try {
+      const saved = await api.listings.createListing({
+        crop: optimistic.crop,
+        variety: optimistic.variety,
+        quantityKg: optimistic.quantityKg,
+        region: optimistic.region,
+      });
+      setOffers((prev) => prev.map((o) => (o.id === tempId ? saved : o)));
+    } catch {
+      // Roll back the optimistic insert and restore the form.
+      setOffers((prev) => prev.filter((o) => o.id !== tempId));
+      setCrop(snapshot.crop);
+      setVariety(snapshot.variety);
+      setQuantity(snapshot.quantity);
+      setError("Couldn't publish your listing. Please try again.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleDelete(id: string) {
+    const previous = offers;
+    // Optimistically remove.
+    setOffers((prev) => prev.filter((o) => o.id !== id));
+    try {
+      await api.listings.deleteListing(id);
+    } catch {
+      setOffers(previous);
+      setError("Couldn't remove that listing.");
+    }
+  }
+
   return (
     <div className="px-container-padding-mobile md:px-container-padding-desktop mt-stack-md space-y-stack-lg pt-6">
       {/* Welcome */}
@@ -71,16 +160,15 @@ export default function ListingsPage() {
           <Icon name="edit_note" className="text-xl" />
           New Listing Offer
         </h3>
-        <form
-          className="space-y-4"
-          onSubmit={(e) => e.preventDefault()}
-        >
+        <form className="space-y-4" onSubmit={handleSubmit}>
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
               <label className="text-label-sm font-label-sm text-on-surface-variant">
                 Crop Type
               </label>
               <input
+                value={crop}
+                onChange={(e) => setCrop(e.target.value)}
                 className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl px-4 py-3 text-body-md text-on-surface focus:border-primary focus:ring-1 focus:ring-primary outline-none transition-all"
                 placeholder="e.g. Cassava"
                 type="text"
@@ -91,6 +179,8 @@ export default function ListingsPage() {
                 Variety
               </label>
               <input
+                value={variety}
+                onChange={(e) => setVariety(e.target.value)}
                 className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl px-4 py-3 text-body-md text-on-surface focus:border-primary focus:ring-1 focus:ring-primary outline-none transition-all"
                 placeholder="e.g. Bankye"
                 type="text"
@@ -103,6 +193,8 @@ export default function ListingsPage() {
                 Harvest Qty (kg)
               </label>
               <input
+                value={quantity}
+                onChange={(e) => setQuantity(e.target.value)}
                 className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl px-4 py-3 text-body-md text-on-surface focus:border-primary focus:ring-1 focus:ring-primary outline-none transition-all"
                 placeholder="500"
                 type="number"
@@ -112,19 +204,41 @@ export default function ListingsPage() {
               <label className="text-label-sm font-label-sm text-on-surface-variant">
                 Region
               </label>
-              <select className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl px-4 py-3 text-body-md text-on-surface focus:border-primary focus:ring-1 focus:ring-primary outline-none transition-all appearance-none">
-                {REGIONS.map((r) => (
+              <select
+                value={region}
+                onChange={(e) => setRegion(e.target.value)}
+                className="w-full bg-surface-container-lowest border border-outline-variant rounded-xl px-4 py-3 text-body-md text-on-surface focus:border-primary focus:ring-1 focus:ring-primary outline-none transition-all appearance-none"
+              >
+                {regions.map((r) => (
                   <option key={r}>{r}</option>
                 ))}
               </select>
             </div>
           </div>
+
+          {error && (
+            <p className="text-label-sm text-error flex items-center gap-2">
+              <Icon name="error" className="text-sm" />
+              {error}
+            </p>
+          )}
+
           <button
-            className="w-full bg-primary-container text-on-primary-container font-bold py-4 rounded-xl flex items-center justify-center gap-2 hover:brightness-110 active:scale-[0.98] transition-all mt-4"
+            disabled={submitting}
+            className="w-full bg-primary-container text-on-primary-container font-bold py-4 rounded-xl flex items-center justify-center gap-2 hover:brightness-110 active:scale-[0.98] transition-all mt-4 disabled:opacity-70 disabled:active:scale-100"
             type="submit"
           >
-            <span>Publish Listing Offer</span>
-            <Icon name="rocket_launch" />
+            {submitting ? (
+              <>
+                <Icon name="progress_activity" className="animate-spin" />
+                <span>Publishing…</span>
+              </>
+            ) : (
+              <>
+                <span>Publish Listing Offer</span>
+                <Icon name="rocket_launch" />
+              </>
+            )}
           </button>
         </form>
       </section>
@@ -136,54 +250,95 @@ export default function ListingsPage() {
             Your Live Offers
           </h3>
           <span className="text-label-sm font-label-sm text-on-surface-variant">
-            {OFFERS.length} Active
+            {loading ? "Loading…" : `${offers.length} Active`}
           </span>
         </div>
 
-        {OFFERS.map((offer) => (
-          <div key={offer.id} className="glass-panel rounded-3xl p-5 space-y-4">
-            <div className="flex justify-between items-start">
-              <div className="flex gap-4">
-                <div className="w-14 h-14 rounded-2xl overflow-hidden bg-surface-container-highest">
-                  <img
-                    className="w-full h-full object-cover"
-                    alt={offer.alt}
-                    src={offer.img}
-                  />
+        {loading ? (
+          <div className="space-y-4">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="glass-panel rounded-3xl p-5 space-y-4">
+                <div className="flex justify-between items-start">
+                  <div className="flex gap-4">
+                    <Skeleton className="w-14 h-14 rounded-2xl" />
+                    <div className="space-y-2">
+                      <Skeleton className="w-32 h-4" />
+                      <Skeleton className="w-24 h-3" />
+                    </div>
+                  </div>
+                  <Skeleton className="w-24 h-6 rounded-full" />
                 </div>
-                <div>
-                  <h4 className="text-body-md font-bold text-on-surface">
-                    {offer.title}
-                  </h4>
-                  <p className="text-label-sm font-label-sm text-on-surface-variant flex items-center gap-1">
-                    <Icon name="location_on" className="text-xs" />
-                    {offer.region}
-                  </p>
+                <div className="flex gap-2">
+                  <Skeleton className="flex-1 h-11 rounded-xl" />
+                  <Skeleton className="w-12 h-11 rounded-xl" />
                 </div>
               </div>
-              <span
-                className={`text-metadata-tag px-3 py-1 rounded-full border ${offer.statusClass}`}
-              >
-                {offer.status}
-              </span>
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                className="flex-1 bg-surface-container-highest/50 border border-outline-variant text-on-surface text-label-sm font-bold py-3 rounded-xl hover:bg-surface-container-highest transition-all flex items-center justify-center gap-2"
-              >
-                <Icon name={offer.action.icon} className="text-sm" />
-                {offer.action.label}
-              </button>
-              <button
-                type="button"
-                className="w-12 h-12 flex items-center justify-center border border-outline-variant rounded-xl text-on-surface-variant hover:text-primary transition-colors"
-              >
-                <Icon name="edit" />
-              </button>
-            </div>
+            ))}
           </div>
-        ))}
+        ) : (
+          offers.map((offer) => {
+            const display = STATUS_DISPLAY[offer.status];
+            return (
+              <div
+                key={offer.id}
+                className={`glass-panel rounded-3xl p-5 space-y-4 transition-opacity ${
+                  offer.pending ? "opacity-60" : "animate-fade-in-up"
+                }`}
+              >
+                <div className="flex justify-between items-start">
+                  <div className="flex gap-4">
+                    <div className="w-14 h-14 rounded-2xl overflow-hidden bg-surface-container-highest flex items-center justify-center">
+                      {offer.imageUrl ? (
+                        <img
+                          className="w-full h-full object-cover"
+                          alt={offer.crop}
+                          src={offer.imageUrl}
+                        />
+                      ) : (
+                        <Icon name="grass" className="text-primary text-2xl" />
+                      )}
+                    </div>
+                    <div>
+                      <h4 className="text-body-md font-bold text-on-surface">
+                        {formatQty(offer.quantityKg)} {offer.crop}
+                      </h4>
+                      <p className="text-label-sm font-label-sm text-on-surface-variant flex items-center gap-1">
+                        <Icon name="location_on" className="text-xs" />
+                        {formatRegion(offer.region)}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`text-metadata-tag px-3 py-1 rounded-full border flex items-center gap-1.5 ${display.className}`}
+                  >
+                    {offer.pending && (
+                      <Icon name="progress_activity" className="animate-spin text-xs" />
+                    )}
+                    {offer.pending ? "Publishing…" : display.label}
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={offer.pending}
+                    className="flex-1 bg-surface-container-highest/50 border border-outline-variant text-on-surface text-label-sm font-bold py-3 rounded-xl hover:bg-surface-container-highest transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+                  >
+                    <Icon name={display.action.icon} className="text-sm" />
+                    {display.action.label}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(offer.id)}
+                    disabled={offer.pending}
+                    className="w-12 h-12 flex items-center justify-center border border-outline-variant rounded-xl text-on-surface-variant hover:text-error hover:border-error/40 transition-colors disabled:opacity-50"
+                  >
+                    <Icon name="delete" />
+                  </button>
+                </div>
+              </div>
+            );
+          })
+        )}
       </section>
 
       {/* Insights */}
