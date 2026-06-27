@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 import { Skeleton } from "@/components/skeleton";
 import { api } from "@/lib/api";
@@ -50,6 +50,18 @@ export default function DiagnosticPage() {
   const [report, setReport] = useState<DiagnosticReport | null>(null);
   const [openTreatment, setOpenTreatment] = useState<string | null>(null);
 
+  const [file, setFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
   useEffect(() => {
     let on = true;
     (async () => {
@@ -67,16 +79,147 @@ export default function DiagnosticPage() {
     };
   }, []);
 
+  // Revoke the object URL when it changes/unmounts to avoid memory leaks.
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+
+  const MAX_BYTES = 10 * 1024 * 1024;
+
+  function acceptFile(picked: File | undefined | null) {
+    if (!picked) return;
+    if (!picked.type.startsWith("image/")) {
+      setUploadError("Please choose an image file (JPG or PNG).");
+      return;
+    }
+    if (picked.size > MAX_BYTES) {
+      setUploadError("Image is larger than 10MB. Please choose a smaller file.");
+      return;
+    }
+    setUploadError(null);
+    setFile(picked);
+    setPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return URL.createObjectURL(picked);
+    });
+  }
+
+  function openFilePicker() {
+    fileInputRef.current?.click();
+  }
+
+  function handleInputChange(e: React.ChangeEvent<HTMLInputElement>) {
+    acceptFile(e.target.files?.[0]);
+    // Reset so selecting the same file again still fires onChange.
+    e.target.value = "";
+  }
+
+  function handleDrop(e: React.DragEvent) {
+    e.preventDefault();
+    setDragActive(false);
+    acceptFile(e.dataTransfer.files?.[0]);
+  }
+
+  function stopStream() {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+  }
+
+  function openCamera() {
+    setUploadError(null);
+    setCameraError(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      // No live camera API (e.g. older browser) — fall back to file/native capture.
+      openFilePicker();
+      return;
+    }
+    setCameraOpen(true);
+  }
+
+  function closeCamera() {
+    setCameraOpen(false); // effect cleanup stops the stream
+  }
+
+  // Acquire the camera stream while the capture modal is open.
+  useEffect(() => {
+    if (!cameraOpen) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false,
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play().catch(() => {});
+        }
+      } catch {
+        if (!cancelled)
+          setCameraError(
+            "Couldn't access the camera. Check permissions, or upload a file instead.",
+          );
+      }
+    })();
+    return () => {
+      cancelled = true;
+      stopStream();
+    };
+  }, [cameraOpen]);
+
+  function capturePhoto() {
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    if (!video || !canvas || !video.videoWidth) return;
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) return;
+        const captured = new File([blob], `capture-${Date.now()}.jpg`, {
+          type: "image/jpeg",
+        });
+        acceptFile(captured);
+        setCameraOpen(false);
+      },
+      "image/jpeg",
+      0.92,
+    );
+  }
+
+  function clearImage() {
+    setFile(null);
+    setPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setUploadError(null);
+  }
+
   async function runAnalysis() {
+    // Require a real captured/uploaded image before contacting the AI agent.
+    if (!file) {
+      setUploadError("Capture or upload a crop image before running the analysis.");
+      return;
+    }
+    setUploadError(null);
     setAnalysis("loading");
     setOpenTreatment(null);
     setReport(null);
     try {
-      // In the live app this is the captured/uploaded photo. With mocks the
-      // backend AI agent returns a diagnosis after a short delay.
-      const image = new Blob([], { type: "image/jpeg" });
+      // Send the captured/uploaded photo to the backend AI agent for processing.
       const result = await api.diagnostics.analyzeCrop({
-        image,
+        image: file,
         mode: cloudMode ? "cloud" : "offline",
         specimenId: selected || undefined,
       });
@@ -172,19 +315,171 @@ export default function DiagnosticPage() {
         <h2 className="text-label-sm font-label-sm text-primary uppercase tracking-widest">
           Digital Sample Input
         </h2>
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleInputChange}
+          className="hidden"
+        />
+
         <div className="relative group">
-          <div className="absolute inset-0 bg-primary/5 rounded-3xl blur-xl group-hover:bg-primary/10 transition-colors" />
-          <div className="relative w-full aspect-video border-2 border-dashed border-outline rounded-3xl bg-surface-container/50 flex flex-col items-center justify-center p-8 text-center cursor-pointer hover:border-primary transition-all">
-            <Icon name="add_a_photo" className="text-4xl text-primary mb-3" />
-            <p className="text-body-md font-body-md text-on-surface">
-              Capture or Upload Leaf Specimen
-            </p>
-            <p className="text-label-sm font-label-sm text-on-surface-variant mt-2">
-              Supports JPG, PNG (Max 10MB)
-            </p>
-          </div>
+          <div className="absolute inset-0 bg-primary/5 rounded-3xl blur-xl group-hover:bg-primary/10 transition-colors pointer-events-none" />
+
+          {previewUrl ? (
+            <div className="relative w-full aspect-video rounded-3xl overflow-hidden border-2 border-primary/40">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={previewUrl}
+                alt="Selected crop specimen"
+                className="w-full h-full object-cover"
+              />
+              <div className="absolute inset-x-0 bottom-0 p-3 bg-linear-to-t from-black/70 to-transparent flex items-center justify-between gap-2">
+                <span className="text-label-sm font-label-sm text-white truncate max-w-[40%]">
+                  {file?.name}
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={openCamera}
+                    className="px-3 py-1.5 rounded-full bg-white/15 backdrop-blur text-white text-label-sm font-bold flex items-center gap-1 active:scale-95"
+                  >
+                    <Icon name="photo_camera" className="text-sm" />
+                    Retake
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openFilePicker}
+                    className="px-3 py-1.5 rounded-full bg-white/15 backdrop-blur text-white text-label-sm font-bold flex items-center gap-1 active:scale-95"
+                  >
+                    <Icon name="upload" className="text-sm" />
+                    Upload
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearImage}
+                    className="px-3 py-1.5 rounded-full bg-error/80 text-white text-label-sm font-bold flex items-center gap-1 active:scale-95"
+                  >
+                    <Icon name="delete" className="text-sm" />
+                    Remove
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={openCamera}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") openCamera();
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragActive(true);
+              }}
+              onDragLeave={() => setDragActive(false)}
+              onDrop={handleDrop}
+              className={`relative w-full aspect-video border-2 border-dashed rounded-3xl bg-surface-container/50 flex flex-col items-center justify-center p-8 text-center cursor-pointer transition-all ${
+                dragActive
+                  ? "border-primary bg-primary/10 scale-[1.01]"
+                  : "border-outline hover:border-primary"
+              }`}
+            >
+              <Icon name="photo_camera" className="text-4xl text-primary mb-3" />
+              <p className="text-body-md font-body-md text-on-surface">
+                {dragActive ? "Drop image to upload" : "Tap to open camera"}
+              </p>
+              <p className="text-label-sm font-label-sm text-on-surface-variant mt-2">
+                or drag &amp; drop an image · JPG, PNG (Max 10MB)
+              </p>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openFilePicker();
+                }}
+                className="mt-4 px-4 py-2 rounded-full bg-surface-container-highest text-primary text-label-sm font-bold flex items-center gap-2 hover:bg-primary hover:text-on-primary transition-colors"
+              >
+                <Icon name="upload" className="text-sm" />
+                Upload from device
+              </button>
+            </div>
+          )}
         </div>
+
+        {uploadError && (
+          <p className="text-label-sm text-error flex items-center gap-2">
+            <Icon name="error" className="text-sm" />
+            {uploadError}
+          </p>
+        )}
       </section>
+
+      {/* Camera capture modal */}
+      {cameraOpen && (
+        <div className="fixed inset-0 z-50 bg-black/90 flex flex-col items-center justify-center p-4 animate-fade-in-up">
+          <div className="relative w-full max-w-md aspect-3/4 rounded-3xl overflow-hidden bg-black border border-white/10">
+            {cameraError ? (
+              <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-8 gap-4">
+                <Icon name="videocam_off" className="text-5xl text-error" />
+                <p className="text-body-md text-white">{cameraError}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeCamera();
+                    openFilePicker();
+                  }}
+                  className="px-5 py-2.5 rounded-full bg-primary text-on-primary font-bold flex items-center gap-2"
+                >
+                  <Icon name="upload" className="text-sm" />
+                  Upload from device
+                </button>
+              </div>
+            ) : (
+              <>
+                <video
+                  ref={videoRef}
+                  playsInline
+                  muted
+                  className="w-full h-full object-cover"
+                />
+                <div className="absolute top-3 left-3 bg-black/50 backdrop-blur px-3 py-1 rounded-full flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-error animate-pulse" />
+                  <span className="text-metadata-tag font-metadata-tag text-white">
+                    LIVE
+                  </span>
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center justify-center gap-8 mt-8">
+            <button
+              type="button"
+              onClick={closeCamera}
+              className="w-14 h-14 rounded-full bg-surface-container-highest text-on-surface flex items-center justify-center active:scale-95"
+              aria-label="Cancel"
+            >
+              <Icon name="close" className="text-2xl" />
+            </button>
+            {!cameraError && (
+              <button
+                type="button"
+                onClick={capturePhoto}
+                className="w-20 h-20 rounded-full bg-primary text-on-primary flex items-center justify-center shadow-lg shadow-primary/30 active:scale-95 ring-4 ring-white/20"
+                aria-label="Capture photo"
+              >
+                <Icon name="photo_camera" className="text-3xl" />
+              </button>
+            )}
+            <div className="w-14 h-14" />
+          </div>
+
+          <canvas ref={canvasRef} className="hidden" />
+        </div>
+      )}
 
       {/* Primary CTA */}
       <button
@@ -222,6 +517,16 @@ export default function DiagnosticPage() {
 
         {analysis === "done" && report && badge && (
           <div className="glass-panel rounded-3xl p-6 animate-fade-in-up">
+            {(report.imageUrl || previewUrl) && (
+              <div className="w-full aspect-video rounded-2xl overflow-hidden mb-6 border border-outline-variant">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={report.imageUrl || previewUrl || ""}
+                  alt={`Analyzed ${report.crop} specimen`}
+                  className="w-full h-full object-cover"
+                />
+              </div>
+            )}
             <div className="flex justify-between items-start mb-6">
               <div>
                 <h3 className="text-headline-md font-headline-md">{report.crop}</h3>
