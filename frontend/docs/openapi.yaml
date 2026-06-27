@@ -1,0 +1,608 @@
+openapi: 3.1.0
+info:
+  title: AgriSupa API
+  version: 0.1.0
+  description: >
+    Backend contract for the AgriSupa CropGuard + MarketLink frontend.
+    Implement these endpoints to power the mobile/web app. The crop image
+    diagnosis endpoint (`POST /diagnostics/analyze`) is expected to be backed
+    by an AI vision agent.
+servers:
+  - url: https://api.agrisupa.com/v1
+    description: Production
+  - url: http://localhost:8000/v1
+    description: Local development
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Auth
+  - name: Diagnostics
+  - name: Processors
+  - name: Listings
+  - name: Market
+  - name: Reference
+
+paths:
+  /auth/google:
+    post:
+      tags: [Auth]
+      summary: Exchange a Google ID token for an AgriSupa session
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GoogleSignInRequest"
+      responses:
+        "200":
+          description: Authenticated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthSession" }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Email/phone + password login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EmailLoginRequest" }
+      responses:
+        "200":
+          description: Authenticated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthSession" }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Create a farmer or processor account
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RegisterRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthSession" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Current authenticated user
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Error" }
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Invalidate the current session
+      responses:
+        "204": { description: No Content }
+
+  /diagnostics/specimens:
+    get:
+      tags: [Diagnostics]
+      summary: Preset specimens for the picker
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Specimen" }
+
+  /diagnostics/analyze:
+    post:
+      tags: [Diagnostics]
+      summary: Analyze a crop image with the AI agent
+      description: >
+        Accepts a captured/uploaded crop image and returns a diagnosis.
+        Backed by an AI vision agent. `cloud` mode uses the hosted agent;
+        `offline` mode may route to a lightweight fallback model.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image, mode]
+              properties:
+                image:
+                  type: string
+                  format: binary
+                  description: JPG/PNG, max 10MB
+                mode:
+                  $ref: "#/components/schemas/DiagnosticMode"
+                specimenId:
+                  type: string
+                location:
+                  type: string
+                  description: JSON-encoded { lat, lng }
+      responses:
+        "200":
+          description: Diagnosis complete
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiagnosticReport" }
+        "422": { $ref: "#/components/responses/Error" }
+
+  /diagnostics:
+    get:
+      tags: [Diagnostics]
+      summary: Diagnosis history for the current user
+      parameters:
+        - { in: query, name: page, schema: { type: integer, default: 1 } }
+        - { in: query, name: pageSize, schema: { type: integer, default: 20 } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Paginated"
+                  - type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: "#/components/schemas/DiagnosticReport" }
+
+  /diagnostics/{id}:
+    get:
+      tags: [Diagnostics]
+      summary: Fetch a single report
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiagnosticReport" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /processors:
+    get:
+      tags: [Processors]
+      summary: B2B processor directory (matched/filtered)
+      parameters:
+        - { in: query, name: crop, schema: { type: string } }
+        - { in: query, name: diagnosticReportId, schema: { type: string } }
+        - { in: query, name: region, schema: { type: string } }
+        - { in: query, name: lat, schema: { type: number } }
+        - { in: query, name: lng, schema: { type: number } }
+        - { in: query, name: radiusKm, schema: { type: number } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Processor" }
+
+  /processors/{id}:
+    get:
+      tags: [Processors]
+      summary: Procurement desk detail
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Processor" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /processors/{id}/messages:
+    get:
+      tags: [Processors]
+      summary: Negotiation conversation
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ChatMessage" }
+    post:
+      tags: [Processors]
+      summary: Send a negotiation message
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SendMessageRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatMessage" }
+
+  /contracts/draft:
+    post:
+      tags: [Processors]
+      summary: Draft an escrow contract proposal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DraftContractRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EscrowContract" }
+
+  /listings:
+    get:
+      tags: [Listings]
+      summary: Current user's offers
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Listing" }
+    post:
+      tags: [Listings]
+      summary: Publish a new listing offer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateListingRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Listing" }
+
+  /listings/{id}:
+    patch:
+      tags: [Listings]
+      summary: Update or change status of an offer
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateListingRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Listing" }
+    delete:
+      tags: [Listings]
+      summary: Delete an offer
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        "204": { description: No Content }
+
+  /listings/{id}/matches:
+    get:
+      tags: [Listings]
+      summary: Processors matched to a listing
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Processor" }
+
+  /market/insights:
+    get:
+      tags: [Market]
+      summary: Market intelligence cards
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/MarketInsight" }
+
+  /reference/regions:
+    get:
+      tags: [Reference]
+      summary: Supported Ghana regions
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { type: string }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, example: invalid_credentials }
+            message: { type: string }
+            details: {}
+
+    Paginated:
+      type: object
+      properties:
+        page: { type: integer }
+        pageSize: { type: integer }
+        total: { type: integer }
+
+    UserRole:
+      type: string
+      enum: [farmer, processor]
+
+    User:
+      type: object
+      required: [id, fullName, role, createdAt]
+      properties:
+        id: { type: string }
+        fullName: { type: string }
+        email: { type: string, format: email }
+        phone: { type: string }
+        role: { $ref: "#/components/schemas/UserRole" }
+        region: { type: string }
+        avatarUrl: { type: string, format: uri }
+        createdAt: { type: string, format: date-time }
+
+    AuthSession:
+      type: object
+      required: [user, accessToken, expiresAt]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        accessToken: { type: string }
+        expiresAt: { type: integer, description: Unix epoch seconds }
+        refreshToken: { type: string }
+
+    GoogleSignInRequest:
+      type: object
+      required: [idToken]
+      properties:
+        idToken: { type: string, description: Google OAuth ID token (JWT) }
+
+    EmailLoginRequest:
+      type: object
+      required: [identifier, password]
+      properties:
+        identifier: { type: string, description: email or phone }
+        password: { type: string, format: password }
+
+    RegisterRequest:
+      type: object
+      required: [role, fullName, identifier, region, password]
+      properties:
+        role: { $ref: "#/components/schemas/UserRole" }
+        fullName: { type: string }
+        identifier: { type: string }
+        region: { type: string }
+        password: { type: string, format: password }
+
+    DiagnosticMode:
+      type: string
+      enum: [cloud, offline]
+
+    DiagnosticStatus:
+      type: string
+      enum: [healthy, infected, inconclusive]
+
+    TreatmentKind:
+      type: string
+      enum: [organic, chemical, cultural]
+
+    Treatment:
+      type: object
+      required: [id, kind, label, description]
+      properties:
+        id: { type: string }
+        kind: { $ref: "#/components/schemas/TreatmentKind" }
+        label: { type: string }
+        description: { type: string }
+
+    Specimen:
+      type: object
+      required: [id, label, imageUrl, alt, crop]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        imageUrl: { type: string, format: uri }
+        alt: { type: string }
+        crop: { type: string }
+
+    DiagnosticReport:
+      type: object
+      required: [id, crop, status, confidence, treatments, mode, createdAt]
+      properties:
+        id: { type: string, example: AG-98241 }
+        crop: { type: string }
+        status: { $ref: "#/components/schemas/DiagnosticStatus" }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        pathogen:
+          type: object
+          properties:
+            name: { type: string }
+            code: { type: string }
+            description: { type: string }
+        treatments:
+          type: array
+          items: { $ref: "#/components/schemas/Treatment" }
+        mode: { $ref: "#/components/schemas/DiagnosticMode" }
+        imageUrl: { type: string, format: uri }
+        createdAt: { type: string, format: date-time }
+
+    Processor:
+      type: object
+      required: [id, name, location, tags]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        location: { type: string }
+        region: { type: string }
+        coordinates:
+          type: object
+          properties:
+            lat: { type: number }
+            lng: { type: number }
+        tags:
+          type: array
+          items: { type: string }
+        matched: { type: boolean }
+        capacity: { type: string, example: "500 Tons/Month" }
+        acceptedGrade: { type: string, example: "A1 & Export" }
+        procurementOfficer:
+          type: object
+          properties:
+            id: { type: string }
+            name: { type: string }
+            avatarUrl: { type: string, format: uri }
+            online: { type: boolean }
+
+    ChatMessage:
+      type: object
+      required: [id, conversationId, sender, text, createdAt]
+      properties:
+        id: { type: string }
+        conversationId: { type: string }
+        sender: { type: string, enum: [user, processor] }
+        text: { type: string }
+        createdAt: { type: string, format: date-time }
+
+    SendMessageRequest:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string }
+
+    EscrowContract:
+      type: object
+      required: [id, processorId, amount, currency, terms, status, createdAt]
+      properties:
+        id: { type: string, example: 8292-X }
+        processorId: { type: string }
+        amount: { type: number }
+        currency: { type: string, example: GHS }
+        terms: { type: string }
+        status:
+          type: string
+          enum: [draft, proposed, locked, released, cancelled]
+        createdAt: { type: string, format: date-time }
+
+    DraftContractRequest:
+      type: object
+      required: [processorId, amount]
+      properties:
+        processorId: { type: string }
+        listingId: { type: string }
+        amount: { type: number }
+        currency: { type: string, default: GHS }
+        terms: { type: string }
+
+    ListingStatus:
+      type: string
+      enum: [awaiting_offers, matching_buyers, offer_negotiated, sold, expired]
+
+    Listing:
+      type: object
+      required: [id, crop, quantityKg, region, status, createdAt]
+      properties:
+        id: { type: string }
+        crop: { type: string }
+        variety: { type: string }
+        quantityKg: { type: number }
+        region: { type: string }
+        status: { $ref: "#/components/schemas/ListingStatus" }
+        imageUrl: { type: string, format: uri }
+        diagnosticReportId: { type: string }
+        createdAt: { type: string, format: date-time }
+
+    CreateListingRequest:
+      type: object
+      required: [crop, quantityKg, region]
+      properties:
+        crop: { type: string }
+        variety: { type: string }
+        quantityKg: { type: number }
+        region: { type: string }
+        diagnosticReportId: { type: string }
+
+    UpdateListingRequest:
+      type: object
+      properties:
+        crop: { type: string }
+        variety: { type: string }
+        quantityKg: { type: number }
+        region: { type: string }
+        status: { $ref: "#/components/schemas/ListingStatus" }
+
+    MarketInsight:
+      type: object
+      required: [id, title, message]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        message: { type: string }
+        crop: { type: string }
+        region: { type: string }
+        changePct: { type: number }
